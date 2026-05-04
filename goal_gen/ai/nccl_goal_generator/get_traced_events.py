@@ -20,6 +20,7 @@ from generator_modules.data_dependency_modules.events_dependency import get_even
 from generator_modules.data_dependency_modules.in_gpu_dependency import get_in_gpu_microevents_dependency
 from generator_modules.data_dependency_modules.inter_node_dependency import get_inter_node_microevents_dependency
 from generator_modules.data_dependency_modules.reduction_copy_time import init_data
+from generator_modules.parallelism_resolver import write_parallelism_metadata
 
 def main():
     parser = argparse.ArgumentParser()
@@ -55,6 +56,18 @@ def main():
     parser.add_argument('--zero-red-copy', action='store_true', help='Whether to set all the reduction copy time to zero')
     parser.add_argument('--merge-non-overlap', action='store_true', help='Whether to merge non-overlapping events for all streams if possible')
     parser.add_argument("--unique-nic", action='store_true', help="Whether to assign a separate NIC ID for each GPU in GOAL")
+    parser.add_argument(
+        "--nemo-log",
+        type=str,
+        default=None,
+        help=(
+            "Path to the Megatron / NeMo SLURM .out file from the same training "
+            "run that produced the nsys reports.  When provided, an additional "
+            "parallelism_metadata.json sidecar is written next to the .goal "
+            "file, mapping each NCCL communicator (commId / comm_index) to its "
+            "parallelism role (TP / DP / PP / EP / CP / EMB)."
+        ),
+    )
     args = parser.parse_args()
 
     if args.no_intermediate_output:
@@ -149,6 +162,20 @@ def main():
     get_inter_node_microevents_dependency(Events_Parallel_Group, Comm_Init_Events, Comm_Info, SendRecvEvents_To_TaskCounter,
                                           Goal_File_Name, profile_interval, args.zero_red_copy, args.unique_nic)
     print('Internode goal file has been exported to InterNode_MicroEvents_Dependency.goal')
+
+    # Optional: emit the parallelism-metadata sidecar.  Joins NCCL comm rank
+    # sets (from Comm_Info / NVTX) against Megatron's parallel-group prints
+    # (from the SLURM .out file) so downstream consumers (e.g. msft-htsim's
+    # atlahs integration) can label each flow with its TP/DP/PP/EP role.
+    if args.nemo_log is not None:
+        metadata_path = os.path.join(output_dir, "parallelism_metadata.json")
+        metadata = write_parallelism_metadata(metadata_path, Comm_Info, args.nemo_log)
+        n_unknown = sum(1 for v in metadata["comm_to_role"].values() if v == "UNKNOWN")
+        roles_seen = sorted(set(metadata["comm_to_role"].values()) - {"UNKNOWN"})
+        print(
+            f"[INFO] parallelism_metadata.json written: {len(metadata['comm_to_role'])} comms, "
+            f"roles found = {roles_seen}, unknown = {n_unknown}"
+        )
 
 if __name__ == '__main__':
     main()
